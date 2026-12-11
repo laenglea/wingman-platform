@@ -521,15 +521,23 @@ providers:
       - gemini-4-neon
       - gemini-4-hydrogen
       - gemini-3.8-flash
+      - gemini-4-live
+      - gemini-4-live-translate
       - gemini-3.8-flash-tts
       - lyria-3.5 # music generation via /v1/audio/speech
-      - gemini-3.5-transcribe
+      - gemini-transcribe-1
+      - gemini-transcribe-live-1
+      - gemini-nano-banana-3
       - gemini-nano-banana-2.1
       - gemini-3.1-flash-lite-image
       - gemini-omni-1.2-flash # video renderer
       - gemini-embedding-2
       - gemini-decision-1 # native decisions, detected automatically
 ```
+
+`gemini-4-live-translate` uses `/v1/realtime/translations`.
+For Nano Banana 3, request SVG with `output_format: "svg"` on the images
+endpoint or `Accept: image/svg+xml` on `/v1/render`.
 
 [Lyria 3.5](https://aistudio.google.com/docs/music-generation) uses the Gemini
 Interactions API with `store=false`. It needs a paid-tier Gemini API key and
@@ -720,6 +728,45 @@ Decision models are listed in `/v1/models` and used through `/v1/systemone` or
 > **Provider interfaces.** Each model serves one of seven roles, inferred from its `type` or set explicitly per model: **completer** (chat/reason), **decider** (typed decisions), **embedder** (vectors), **renderer** (text→image), **synthesizer** (text→speech), **transcriber** (speech→text), **reranker** (relevance). See [`docs/architecture.png`](docs/architecture.png) for the interface × backend matrix.
 
 
+### Model visibility
+
+Set `visibility` on a provider model, router, or agent in `config.yaml`.
+
+| Visibility | Listed in `GET /v1/models` | Direct API access |
+|------------|---------------------------|-------------------|
+| `public` (default) | Yes | Yes |
+| `hidden` | Omitted | Yes |
+| `internal` | Omitted | Blocked |
+
+Access policies still apply. Configured agents, routers, and other workflows
+can name internal models explicitly. When a request or workflow allows an
+omitted model, Wingman uses the first eligible `public` or `hidden` model
+unless you configure a default. Entries that share a Wingman model ID must
+use the same visibility.
+
+Use the mapping form for a provider with model-level settings. The shorthand
+list uses the default visibility for each model. Set `default: true` on one
+text-generation model with `public` or `hidden` visibility. Wingman uses it
+where an API endpoint or workflow allows the completion model to be omitted.
+Agents always require an explicit `model`.
+
+```yaml
+providers:
+  - type: openai
+    token: ${OPENAI_API_KEY}
+    models:
+      gpt-5.4:
+        default: true
+      agent-backend:
+        id: gpt-5.4-mini
+        visibility: internal
+
+agents:
+  assistant:
+    type: assistant
+    model: agent-backend
+```
+
 ### Routers
 
 A router exposes several models under one model ID. With `type: auto`, Wingman asks a configured decision model which healthy route best matches the request. Clients select the router by its ID, for example `"model": "auto"`.
@@ -884,13 +931,22 @@ extractors:
 
 #### Docling Extractor
 
-[Docling Serve](https://github.com/docling-project/docling-serve). When API-key authentication is enabled, `token` supplies `X-Api-Key` for conversion, polling, and results.
+Wingman uses the Docling Serve v1 async file API and requests Markdown in the response body. The format list follows Docling Serve 1.42.0, which ships Docling 2.158.0. It includes Office and OpenDocument files, EPUB, email, calendars, audio, and video. Conversion depends on the backends enabled on your server. JSON input must be a Docling document. [Docling Serve 1.42.0 release](https://github.com/docling-project/docling-serve/releases/tag/v1.42.0)
+
+Set `url` to the service base URL. If authentication is enabled, `token` supplies the `X-Api-Key` header on uploads, status checks, and result downloads.
 
 ```yaml
 extractors:
   docling:
     type: docling
-    url: http://localhost:5000
+    url: http://localhost:5001
+    token: ${DOCLING_SERVE_API_KEY} # optional
+```
+
+To check a running release, run the live conversion test. It uses `DOCLING_SERVE_API_KEY` when set.
+
+```sh
+DOCLING_TEST_URL=http://localhost:5001 go test -count=1 -run TestDoclingServeLive ./pkg/extractor/docling
 ```
 
 
@@ -985,7 +1041,9 @@ segmenters:
 
 ### AI Agents
 
-Agents wrap a completer with a system prompt, tools and a control loop, and are then exposed as a regular model id (use the agent's key as the `model` in any request). Two loop types are available:
+Agents wrap a completer with a system prompt, tools, and a control loop. Each
+agent requires a `model` ID for a configured completer, router, or agent. API
+clients can call the agent by its own ID. Wingman supports two loop types.
 
 - **`assistant`** — a tool-calling loop that runs tools until the model produces a final answer.
 - **`react`** — an explicit reason → act → observe loop.
